@@ -82,6 +82,9 @@ class Application {
       const savedOptView = localStorage.getItem('banknifty_opt_chain_view');
       const initialOptView = savedOptView || (window.innerWidth <= 768 ? 'core' : 'all');
       this.setOptionChainView(initialOptView);
+      if (typeof window.optionChainEngine.fetchLiveOptionChain === 'function') {
+        window.optionChainEngine.fetchLiveOptionChain(true);
+      }
     } catch (e) { console.error("OptionChain render error:", e); }
     try { window.brokerBridge.renderBrokersList('broker-grid-list'); } catch (e) { console.error("BrokerBridge render error:", e); }
 
@@ -113,10 +116,6 @@ class Application {
 
     // Initialize Mobile Orientation Change Handler
     try { this.initOrientationHandling(); } catch (e) { console.error("Orientation init error:", e); }
-
-    if (window.showToast) {
-      window.showToast('🟢 LIVE NSE Market Feed Connected: BANKNIFTY Real-Time', 'success');
-    }
   }
 
   bindEvents() {
@@ -131,6 +130,9 @@ class Application {
 
       this.updateActiveOptionStrip(window.appState.selectedStrike, window.appState.selectedOptionType || 'CE');
       window.optionChainEngine.renderTable('option-chain-body');
+      if (window.optionChainEngine && typeof window.optionChainEngine.fetchLiveOptionChain === 'function') {
+        window.optionChainEngine.fetchLiveOptionChain(true);
+      }
       if (window.strikeAdvisor) {
         window.strikeAdvisor.generateStrikeSuggestions(true);
         window.strikeAdvisor.renderSuggestions('strike-suggestions-container');
@@ -227,16 +229,19 @@ class Application {
     const drawerRefreshBtn = document.getElementById('btn-drawer-refresh');
 
     if (forceRefreshBtn) {
-      forceRefreshBtn.addEventListener('click', () => triggerAppHardRefresh());
+      forceRefreshBtn.addEventListener('click', () => window.triggerAppHardRefresh ? window.triggerAppHardRefresh() : triggerAppHardRefresh());
     }
     if (drawerRefreshBtn) {
-      drawerRefreshBtn.addEventListener('click', () => triggerAppHardRefresh());
+      drawerRefreshBtn.addEventListener('click', () => window.triggerAppHardRefresh ? window.triggerAppHardRefresh() : triggerAppHardRefresh());
     }
     if (updateReloadBtn) {
-      updateReloadBtn.addEventListener('click', () => triggerAppHardRefresh());
+      updateReloadBtn.addEventListener('click', () => window.triggerAppHardRefresh ? window.triggerAppHardRefresh() : triggerAppHardRefresh());
     }
     if (updateDismissBtn && updateBanner) {
-      updateDismissBtn.addEventListener('click', () => { updateBanner.style.display = 'none'; });
+      updateDismissBtn.addEventListener('click', () => { 
+        if (window.dismissUpdateBanner) window.dismissUpdateBanner();
+        else updateBanner.style.display = 'none'; 
+      });
     }
 
     // Bind Global Keyboard Shortcuts (Cmd+R, Ctrl+R, Cmd+Shift+R, Ctrl+Shift+R, F5) inside Standalone App
@@ -257,6 +262,23 @@ class Application {
     if (marketStatusPill) {
       marketStatusPill.addEventListener('click', () => {
         this.openHolidayModal();
+      });
+    }
+
+    // Explicit Mobile Landscape / Portrait Toggle Button Listeners
+    const btnToggleLandscape = document.getElementById('btn-toggle-landscape');
+    if (btnToggleLandscape) {
+      btnToggleLandscape.addEventListener('click', (e) => {
+        e.preventDefault();
+        this.toggleMobileLandscape();
+      });
+    }
+
+    const btnChartFullscreen = document.getElementById('btn-chart-fullscreen');
+    if (btnChartFullscreen) {
+      btnChartFullscreen.addEventListener('click', (e) => {
+        e.preventDefault();
+        this.toggleMobileLandscape();
       });
     }
 
@@ -340,26 +362,20 @@ class Application {
         document.querySelectorAll('.mob-nav-btn').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
 
-        const tabTerminal = document.getElementById('tab-terminal');
-
         if (mobTab === 'chart') {
-          if (tabTerminal) tabTerminal.classList.remove('mobile-view-radar');
           this.switchTab('terminal');
           if (this.chartEngine) {
             setTimeout(() => this.chartEngine.resize(), 60);
           }
           window.scrollTo({ top: 0, behavior: 'smooth' });
         } else if (mobTab === 'radar') {
-          if (tabTerminal) tabTerminal.classList.add('mobile-view-radar');
           this.switchTab('terminal');
           const radar = document.querySelector('.horizontal-radar-panel');
           if (radar) radar.scrollIntoView({ behavior: 'smooth' });
         } else if (mobTab === 'optionchain') {
-          if (tabTerminal) tabTerminal.classList.remove('mobile-view-radar');
           this.switchTab('optionchain');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         } else if (mobTab === 'paper') {
-          if (tabTerminal) tabTerminal.classList.remove('mobile-view-radar');
           this.switchTab('terminal');
           const posBtn = document.querySelector('.sub-tab-btn[data-subtab="positions"]');
           if (posBtn) posBtn.click();
@@ -876,6 +892,9 @@ class Application {
       setTimeout(() => this.chartEngine.resize(), 50);
     } else if (tabId === 'optionchain') {
       window.optionChainEngine.renderTable('option-chain-body');
+      if (typeof window.optionChainEngine.fetchLiveOptionChain === 'function') {
+        window.optionChainEngine.fetchLiveOptionChain(true);
+      }
       const savedSide = localStorage.getItem('banknifty_opt_chain_view');
       const activeSide = savedSide || (window.innerWidth <= 768 ? 'core' : 'all');
       this.setOptionChainView(activeSide);
@@ -1014,6 +1033,9 @@ class Application {
 
       this.switchSplitLayout('1');
       window.optionChainEngine.renderTable('option-chain-body');
+      if (typeof window.optionChainEngine.fetchLiveOptionChain === 'function') {
+        window.optionChainEngine.fetchLiveOptionChain(true);
+      }
       
       const refreshChart = () => {
         if (this.chartEngine) {
@@ -1229,70 +1251,55 @@ class Application {
       c.points_contrib = `${ptsContrib >= 0 ? '+' : ''}${ptsContrib} pts`;
     });
 
-    // Update Current 1m Candles across all instruments
-    const spotCandles1m = appState.candles["BANKNIFTY_SPOT"]["1m"];
-    if (spotCandles1m && spotCandles1m.length > 0) {
-      const lastSpot = spotCandles1m[spotCandles1m.length - 1];
-      lastSpot.close = appState.spotPrice;
-      if (appState.spotPrice > lastSpot.high) lastSpot.high = appState.spotPrice;
-      if (appState.spotPrice < lastSpot.low) lastSpot.low = appState.spotPrice;
-      lastSpot.volume += Math.floor(Math.random() * 80 + 20);
+      // Update Current 1m and 5m Candles across all instruments
+      const updateLastBar = (instKey, tf, price, volInc) => {
+        const arr = appState.candles[instKey] && appState.candles[instKey][tf];
+        if (!arr || arr.length === 0) return null;
+        const bar = arr[arr.length - 1];
+        bar.close = price;
+        if (price > bar.high) bar.high = price;
+        if (price < bar.low) bar.low = price;
+        if (volInc) bar.volume += volInc;
+        return bar;
+      };
 
-      const currentAtm = Math.round(appState.spotPrice / 100) * 100;
+      const spotVolInc = Math.floor(Math.random() * 80 + 20);
+      const lastSpot = updateLastBar("BANKNIFTY_SPOT", "1m", appState.spotPrice, spotVolInc);
+      updateLastBar("BANKNIFTY_SPOT", "5m", appState.spotPrice, spotVolInc);
+
+      if (lastSpot) {
+        const currentAtm = Math.round(appState.spotPrice / 100) * 100;
 
       // Update ATM CE
-      const lastCE = appState.candles["ATM_CE"] && appState.candles["ATM_CE"]["1m"] && appState.candles["ATM_CE"]["1m"][appState.candles["ATM_CE"]["1m"].length - 1];
-      if (lastCE) {
-        const estCE = appState.calculateBlackScholes(appState.spotPrice, currentAtm, 'CE');
-        lastCE.close = Math.round(estCE * 20) / 20;
-        if (lastCE.close > lastCE.high) lastCE.high = lastCE.close;
-        if (lastCE.close < lastCE.low) lastCE.low = lastCE.close;
-        lastCE.volume += Math.floor(Math.random() * 120 + 30);
-      }
+      const estCE = Math.round(appState.calculateBlackScholes(appState.spotPrice, currentAtm, 'CE') * 20) / 20;
+      const ceVolInc = Math.floor(Math.random() * 120 + 30);
+      updateLastBar("ATM_CE", "1m", estCE, ceVolInc);
+      updateLastBar("ATM_CE", "5m", estCE, ceVolInc);
 
       // Update ATM PE
-      const lastPE = appState.candles["ATM_PE"] && appState.candles["ATM_PE"]["1m"] && appState.candles["ATM_PE"]["1m"][appState.candles["ATM_PE"]["1m"].length - 1];
-      if (lastPE) {
-        const estPE = appState.calculateBlackScholes(appState.spotPrice, currentAtm, 'PE');
-        lastPE.close = Math.round(estPE * 20) / 20;
-        if (lastPE.close > lastPE.high) lastPE.high = lastPE.close;
-        if (lastPE.close < lastPE.low) lastPE.low = lastPE.close;
-        lastPE.volume += Math.floor(Math.random() * 120 + 30);
-      }
+      const estPE = Math.round(appState.calculateBlackScholes(appState.spotPrice, currentAtm, 'PE') * 20) / 20;
+      const peVolInc = Math.floor(Math.random() * 120 + 30);
+      updateLastBar("ATM_PE", "1m", estPE, peVolInc);
+      updateLastBar("ATM_PE", "5m", estPE, peVolInc);
 
       // Update Straddle
-      const lastStraddle = appState.candles["ATM_STRADDLE"] && appState.candles["ATM_STRADDLE"]["1m"] && appState.candles["ATM_STRADDLE"]["1m"][appState.candles["ATM_STRADDLE"]["1m"].length - 1];
-      if (lastStraddle) {
-        const estStraddle = appState.calculateBlackScholes(appState.spotPrice, currentAtm, 'STRADDLE');
-        lastStraddle.close = Math.round(estStraddle * 20) / 20;
-        if (lastStraddle.close > lastStraddle.high) lastStraddle.high = lastStraddle.close;
-        if (lastStraddle.close < lastStraddle.low) lastStraddle.low = lastStraddle.close;
-      }
+      const estStraddle = Math.round(appState.calculateBlackScholes(appState.spotPrice, currentAtm, 'STRADDLE') * 20) / 20;
+      updateLastBar("ATM_STRADDLE", "1m", estStraddle, 0);
+      updateLastBar("ATM_STRADDLE", "5m", estStraddle, 0);
 
-      // Update Futures 1m Candle
-      const futCandles1m = appState.candles["FUTURES"] && appState.candles["FUTURES"]["1m"];
-      if (futCandles1m && futCandles1m.length > 0) {
-        const lastFut = futCandles1m[futCandles1m.length - 1];
-        lastFut.close = appState.futuresPrice;
-        if (appState.futuresPrice > lastFut.high) lastFut.high = appState.futuresPrice;
-        if (appState.futuresPrice < lastFut.low) lastFut.low = appState.futuresPrice;
-        lastFut.volume += Math.floor(Math.random() * 50 + 10);
-      }
+      // Update Futures 1m & 5m Candle
+      const futVolInc = Math.floor(Math.random() * 50 + 10);
+      updateLastBar("FUTURES", "1m", appState.futuresPrice, futVolInc);
+      updateLastBar("FUTURES", "5m", appState.futuresPrice, futVolInc);
 
       // Update Active Custom Strike Contract on Tick
       if (appState.activeInstrument && appState.activeInstrument.startsWith("CUSTOM_")) {
-        const customCandles = appState.candles[appState.activeInstrument] && appState.candles[appState.activeInstrument]["1m"];
-        if (customCandles && customCandles.length > 0) {
-          const lastCustom = customCandles[customCandles.length - 1];
-          const strike = appState.selectedStrike || 57500;
-          const type = appState.selectedOptionType || 'CE';
-          const estLtp = appState.calculateBlackScholes(appState.spotPrice, strike, type);
-
-          lastCustom.close = Math.round(estLtp * 20) / 20;
-          if (lastCustom.close > lastCustom.high) lastCustom.high = lastCustom.close;
-          if (lastCustom.close < lastCustom.low) lastCustom.low = lastCustom.close;
-          lastCustom.volume += Math.floor(Math.random() * 90 + 20);
-        }
+        const strike = appState.selectedStrike || currentAtm;
+        const type = appState.selectedOptionType || 'CE';
+        const estLtp = Math.round(appState.calculateBlackScholes(appState.spotPrice, strike, type) * 20) / 20;
+        const custVolInc = Math.floor(Math.random() * 90 + 20);
+        updateLastBar(appState.activeInstrument, "1m", estLtp, custVolInc);
+        updateLastBar(appState.activeInstrument, "5m", estLtp, custVolInc);
       }
 
       // Rebuild higher timeframes (5m, 10m, 15m, 30m)
@@ -2209,32 +2216,103 @@ class Application {
       '<span>IV: <b>' + ivStr + '</b></span>';
   }
 
+  updateConnectionStatusUI({ status = 'offline', label = 'NSE FEED: OFFLINE / SIMULATED', color = '#F59E0B' } = {}) {
+    const indicator = document.getElementById('footer-connection-indicator') || document.querySelector('.connection-indicator');
+    const dot = document.getElementById('footer-connection-dot') || (indicator ? indicator.querySelector('.connection-dot') : null);
+    const textEl = document.getElementById('footer-connection-text') || (indicator ? indicator.querySelector('span:last-child') : null);
+    if (indicator) indicator.style.color = color;
+    if (dot) {
+      dot.style.background = color;
+      dot.style.boxShadow = `0 0 6px ${color}`;
+    }
+    if (textEl) textEl.textContent = label;
+  }
+
   fetchLiveMarketData() {
-    const urlsToTry = [
-      '/api/market/live',
-      'http://localhost:8080/api/market/live',
-      './data/market_snapshot.json',
-      'data/market_snapshot.json'
-    ];
-    const tryFetch = (index = 0) => {
-      if (index >= urlsToTry.length) return Promise.reject(new Error("All endpoints failed"));
-      return fetch(urlsToTry[index])
+    if (this._isFetchingMarketData) return;
+    this._isFetchingMarketData = true;
+
+    const customHost = localStorage.getItem('algoedge_custom_host');
+    const hostname = (typeof window !== 'undefined' && window.location && window.location.hostname) ? window.location.hostname : '';
+    const origin = (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : '';
+    const isGitHub = hostname.includes('github.io');
+
+    const candidates = [];
+    if (!isGitHub) {
+      candidates.push({ url: '/api/market/live', timeoutMs: 6000, kind: 'api' });
+    }
+    if (customHost) {
+      const normalizedHost = customHost.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+      candidates.push({ url: `http://${normalizedHost}/api/market/live`, timeoutMs: 2500, kind: 'api' });
+    }
+    if (origin !== 'http://localhost:8080') {
+      candidates.push({ url: 'http://localhost:8080/api/market/live', timeoutMs: 2000, kind: 'api' });
+    }
+    if (origin !== 'http://127.0.0.1:8080' && !isGitHub) {
+      candidates.push({ url: 'http://127.0.0.1:8080/api/market/live', timeoutMs: 2000, kind: 'api' });
+    }
+    const ts = Date.now();
+    candidates.push({ url: `./market_snapshot.json?t=${ts}`, timeoutMs: 4000, kind: 'snapshot' });
+    candidates.push({ url: `./data/market_snapshot.json?t=${ts}`, timeoutMs: 4000, kind: 'snapshot' });
+
+    const fetchWithTimeout = (url, timeoutMs) => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      return fetch(url, { cache: 'no-store', signal: controller ? controller.signal : undefined })
         .then(res => {
+          if (timer) clearTimeout(timer);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           return res.json();
         })
         .catch(err => {
-          if (index + 1 < urlsToTry.length) return tryFetch(index + 1);
+          if (timer) clearTimeout(timer);
           throw err;
         });
     };
 
+    const tryFetch = (index = 0) => {
+      if (index >= candidates.length) return Promise.reject(new Error("All endpoints failed"));
+      const candidate = candidates[index];
+      return fetchWithTimeout(candidate.url, candidate.timeoutMs)
+        .then(data => ({ data, candidate }))
+        .catch(() => {
+          if (index + 1 < candidates.length) return tryFetch(index + 1);
+          throw new Error("All endpoints failed");
+        });
+    };
+
     tryFetch()
-      .then(data => {
+      .then(({ data, candidate }) => {
         if (data && data.spot) {
           const oldAtm = Math.round(window.appState.spotPrice / 100) * 100;
           window.appState.syncLiveMarketFeed(data);
           const newAtm = Math.round(window.appState.spotPrice / 100) * 100;
+
+          const isLiveOnline = candidate.kind === 'api' && data.is_live !== false;
+          if (isLiveOnline) {
+            this._staticModeLogged = false;
+            this.updateConnectionStatusUI({
+              status: 'live',
+              label: 'NSE FEED: LIVE ONLINE (Yahoo/NSE)',
+              color: '#10B981'
+            });
+            if (!this._initialLiveToastShown && window.showToast) {
+              this._initialLiveToastShown = true;
+              window.showToast('🟢 LIVE NSE Market Feed Connected: BANKNIFTY Real-Time', 'success');
+            }
+          } else if (candidate.kind === 'api') {
+            this.updateConnectionStatusUI({
+              status: 'fallback',
+              label: 'NSE FEED: SERVER OFFLINE FALLBACK',
+              color: '#F59E0B'
+            });
+          } else {
+            this.updateConnectionStatusUI({
+              status: 'snapshot',
+              label: `NSE FEED: SNAPSHOT (${data.timestamp || 'Cached'})`,
+              color: '#38BDF8'
+            });
+          }
 
           if (window.flashScalpSniper && typeof window.flashScalpSniper.onSpotTick === 'function') {
             window.flashScalpSniper.onSpotTick(window.appState.spotPrice);
@@ -2255,16 +2333,27 @@ class Application {
           }
           if (window.strikeAdvisor) window.strikeAdvisor.renderSuggestions('strike-suggestions-container');
           window.optionChainEngine.renderTable('option-chain-body');
+          if (typeof window.optionChainEngine.fetchLiveOptionChain === 'function') {
+            window.optionChainEngine.fetchLiveOptionChain(false);
+          }
         }
       })
-      .catch(err => {
-        // Quiet fallback when hosted statically (e.g. GitHub Pages) without Python backend
+      .catch(() => {
+        this.updateConnectionStatusUI({
+          status: 'offline',
+          label: 'NSE FEED: OFFLINE / QUANT SIMULATOR',
+          color: '#F59E0B'
+        });
         if (!this._staticModeLogged) {
           this._staticModeLogged = true;
-          console.log("ℹ️ Running in Client-Side Quant Mode (GitHub Pages / Standalone PWA). Market simulation active.");
-          const statusText = document.getElementById('market-status-text');
-          if (statusText) statusText.textContent = '🟢 NSE QUANT SIMULATOR (Real-Time)';
+          console.log("ℹ️ Market server unreachable. Running in Client-Side Quant Simulator mode.");
+          if (window.showToast) {
+            window.showToast('📡 Offline / Server Unreachable — Running Local Quant Simulator', 'warning');
+          }
         }
+      })
+      .finally(() => {
+        this._isFetchingMarketData = false;
       });
   }
 
@@ -2727,7 +2816,8 @@ class Application {
   }
 
   updateOrientationUI() {
-    const isLandscape = (typeof window.matchMedia === 'function' && window.matchMedia('(orientation: landscape)').matches) || 
+    const isLandscape = document.body.classList.contains('forced-landscape') ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(orientation: landscape)').matches) || 
       (typeof screen !== 'undefined' && screen.orientation && screen.orientation.type && screen.orientation.type.includes('landscape'));
 
     const landscapeBtn = document.getElementById('btn-toggle-landscape');
@@ -2757,32 +2847,59 @@ class Application {
 
   async toggleMobileLandscape() {
     try {
-      const isLandscape = (typeof window.matchMedia === 'function' && window.matchMedia('(orientation: landscape)').matches) || 
+      const isLandscape = document.body.classList.contains('forced-landscape') ||
+        (typeof window.matchMedia === 'function' && window.matchMedia('(orientation: landscape)').matches) || 
         (typeof screen !== 'undefined' && screen.orientation && screen.orientation.type && screen.orientation.type.includes('landscape'));
       const screenObj = typeof screen !== 'undefined' ? screen : (typeof window !== 'undefined' ? window.screen : null);
 
       if (!isLandscape) {
+        // --- SWITCH TO LANDSCAPE ---
+        document.body.classList.add('forced-landscape');
+        let locked = false;
+        // 1. Enter fullscreen first to satisfy Chrome Android user-gesture requirements
         if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-          await document.documentElement.requestFullscreen().catch(() => {});
+          try {
+            await document.documentElement.requestFullscreen();
+          } catch (eFs) {}
         }
+        // 2. Lock orientation to landscape
         if (screenObj && screenObj.orientation && screenObj.orientation.lock) {
-          await screenObj.orientation.lock('landscape').catch(() => {});
+          try {
+            await screenObj.orientation.lock('landscape');
+            locked = true;
+          } catch (e1) {
+            try {
+              await screenObj.orientation.lock('landscape-primary');
+              locked = true;
+            } catch (e2) {}
+          }
         }
         if (window.showToast) {
-          window.showToast('🔄 Switched to Landscape Widescreen Mode', 'success');
+          window.showToast('🔄 Switched to Landscape Widescreen Mode (Tilt phone sideways for best view)', 'success');
         }
       } else {
-        if (screenObj && screenObj.orientation && screenObj.orientation.lock) {
-          await screenObj.orientation.lock('portrait').catch(() => {});
-        }
+        // --- SWITCH TO PORTRAIT ---
+        document.body.classList.remove('forced-landscape');
+        // 1. Unlock orientation first so screen accelerometer is freely available
         if (screenObj && screenObj.orientation && screenObj.orientation.unlock) {
-          screenObj.orientation.unlock();
+          try { screenObj.orientation.unlock(); } catch (e) {}
         }
+        // 2. Attempt locking back to portrait
+        if (screenObj && screenObj.orientation && screenObj.orientation.lock) {
+          try {
+            await screenObj.orientation.lock('portrait-primary');
+          } catch (e1) {
+            try {
+              await screenObj.orientation.lock('portrait');
+            } catch (e2) {}
+          }
+        }
+        // 3. Exit fullscreen so browser bars return cleanly
         if (document.fullscreenElement && document.exitFullscreen) {
           await document.exitFullscreen().catch(() => {});
         }
         if (window.showToast) {
-          window.showToast('📱 Switched back to Portrait View', 'info');
+          window.showToast('📱 Switched to Portrait View', 'info');
         }
       }
 
@@ -2800,8 +2917,9 @@ class Application {
         this.resetOrientationViewport();
       }, 600);
     } catch (err) {
+      console.warn('Orientation toggle error:', err);
       if (window.showToast) {
-        window.showToast('📱 Rotate phone & enable Auto-Rotate to switch orientation', 'info');
+        window.showToast('📱 Rotate phone upright & check Auto-Rotate to switch orientation', 'info');
       }
       this.resetOrientationViewport();
       this.updateOrientationUI();

@@ -8,30 +8,33 @@ class AppState {
 
     // Market Data (Calibrated to Live NSE BankNifty Feed)
     this.symbol = "BANKNIFTY";
-    this.spotPrice = 55634.55;
-    this._anchorSpotPrice = 55634.55;
-    this.prevClose = 55316.00;
-    this.dayHigh = 56065.15;
-    this.dayLow = 55279.00;
-    this.futuresPrice = 55710.00;
-    this.indiaVix = 14.38;
-    this.vixChange = +2.61;
+    this.spotPrice = 55488.10;
+    this._anchorSpotPrice = 55488.10;
+    this.prevClose = 55844.00;
+    this.dayHigh = 55883.70;
+    this.dayLow = 55331.10;
+    this.futuresPrice = 55573.60;
+    this.indiaVix = 14.77;
+    this.vixChange = +29.70;
     this.lotSize = 30; // Current NSE BankNifty Lot Size (30 qty/lot)
     this._userExplicitlySetContract = false;
 
     // Constituents (Live NSE BankNifty Heavyweights)
     this.constituents = [
-      { symbol: "HDFCBANK", name: "HDFC Bank", weight: "29.1%", weight_num: 0.291, price: 707.25, prev_close: 692.25, chg: 15.00, pct: "+2.17%", points_contrib: "+348.9 pts" },
-      { symbol: "ICICIBANK", name: "ICICI Bank", weight: "23.4%", weight_num: 0.234, price: 1355.00, prev_close: 1349.00, chg: 6.00, pct: "+0.44%", points_contrib: "+56.9 pts" },
-      { symbol: "SBIN", name: "State Bank of India", weight: "11.2%", weight_num: 0.112, price: 959.10, prev_close: 940.00, chg: 19.10, pct: "+2.03%", points_contrib: "+125.6 pts" },
-      { symbol: "AXISBANK", name: "Axis Bank", weight: "10.3%", weight_num: 0.103, price: 1259.10, prev_close: 1245.00, chg: 14.10, pct: "+1.13%", points_contrib: "+64.3 pts" },
-      { symbol: "KOTAKBANK", name: "Kotak Mahindra Bank", weight: "9.2%", weight_num: 0.092, price: 441.00, prev_close: 435.00, chg: 6.00, pct: "+1.38%", points_contrib: "+70.2 pts" },
-      { symbol: "INDUSINDBK", name: "IndusInd Bank", weight: "5.5%", weight_num: 0.055, price: 861.65, prev_close: 864.00, chg: -2.35, pct: "-0.27%", points_contrib: "-8.2 pts" },
-      { symbol: "FEDERALBNK", name: "Federal Bank", weight: "4.3%", weight_num: 0.043, price: 330.00, prev_close: 321.00, chg: 9.00, pct: "+2.80%", points_contrib: "+66.5 pts" },
-      { symbol: "PNB", name: "Punjab National Bank", weight: "2.8%", weight_num: 0.028, price: 116.98, prev_close: 115.29, chg: 1.69, pct: "+1.47%", points_contrib: "+22.7 pts" }
+      { symbol: "HDFCBANK", name: "HDFC Bank", weight: "29.1%", weight_num: 0.291, price: 712.00, prev_close: 728.85, chg: -16.85, pct: "-2.31%", points_contrib: "-373.0 pts" },
+      { symbol: "ICICIBANK", name: "ICICI Bank", weight: "23.4%", weight_num: 0.234, price: 1381.00, prev_close: 1397.00, chg: -16.00, pct: "-1.15%", points_contrib: "-149.3 pts" },
+      { symbol: "SBIN", name: "State Bank of India", weight: "11.2%", weight_num: 0.112, price: 973.70, prev_close: 962.60, chg: 11.10, pct: "+1.15%", points_contrib: "+71.5 pts" },
+      { symbol: "AXISBANK", name: "Axis Bank", weight: "10.3%", weight_num: 0.103, price: 1236.00, prev_close: 1290.00, chg: -54.00, pct: "-4.19%", points_contrib: "-239.5 pts" },
+      { symbol: "KOTAKBANK", name: "Kotak Mahindra Bank", weight: "9.2%", weight_num: 0.092, price: 442.30, prev_close: 447.40, chg: -5.10, pct: "-1.14%", points_contrib: "-58.2 pts" },
+      { symbol: "INDUSINDBK", name: "IndusInd Bank", weight: "5.5%", weight_num: 0.055, price: 863.20, prev_close: 877.00, chg: -13.80, pct: "-1.57%", points_contrib: "-47.9 pts" },
+      { symbol: "FEDERALBNK", name: "Federal Bank", weight: "4.3%", weight_num: 0.043, price: 348.85, prev_close: 338.00, chg: 10.85, pct: "+3.21%", points_contrib: "+76.6 pts" },
+      { symbol: "PNB", name: "Punjab National Bank", weight: "2.8%", weight_num: 0.028, price: 121.90, prev_close: 116.30, chg: 5.60, pct: "+4.82%", points_contrib: "+74.9 pts" }
     ];
 
-    // Expiry Management Engine (Automated Rolling Expiries)
+    // Expiry Management Engine (Automated Rolling Expiries - NSE Monthly Last Tuesday, Holiday-Adjusted)
+    this.liveOptionChains = {};
+    this.liveAtmIv = null;
+    this.liveForwardByExpiry = {};
     this.availableExpiries = this.generateRollingExpiries();
     this.selectedExpiry = this.availableExpiries[0];
 
@@ -54,7 +57,8 @@ class AppState {
       ema50: true,
       rsi: true,
       bollinger: true,
-      volume: true
+      volume: true,
+      keylevels: true
     };
 
     // Candles by instrument and timeframe
@@ -216,121 +220,179 @@ class AppState {
     const curD = istTime.getUTCDate();
     const curH = istTime.getUTCHours() + istTime.getUTCMinutes() / 60;
     const todayKey = `${curY}-${String(curM).padStart(2, '0')}-${String(curD).padStart(2, '0')}`;
+    const holidays = AppState.NSE_HOLIDAYS || {};
+
+    const toDateKey = (dt) => {
+      const y = dt.getUTCFullYear();
+      const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(dt.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    };
+
+    // NSE BankNifty monthly expiry: Last Tuesday of the month, rolled back to prior trading day on holidays/weekends
+    const getMonthlyExpiryOfMonth = (y, m) => {
+      const nextM = m === 12 ? 1 : m + 1;
+      const nextY = m === 12 ? y + 1 : y;
+      const firstOfNext = new Date(Date.UTC(nextY, nextM - 1, 1));
+      const lastDay = new Date(firstOfNext.getTime() - 24 * 3600 * 1000);
+      const dayOfWeek = lastDay.getUTCDay(); // 2 = Tue
+      const offset = (dayOfWeek - 2 + 7) % 7;
+      let dt = new Date(lastDay.getTime() - offset * 24 * 3600 * 1000);
+      // Roll backward if the Tuesday is an NSE holiday or weekend (e.g. 26 Jan Republic Day -> 25 Jan)
+      for (let guard = 0; guard < 7; guard++) {
+        const dow = dt.getUTCDay();
+        const key = toDateKey(dt);
+        if (dow !== 0 && dow !== 6 && !holidays[key]) break;
+        dt = new Date(dt.getTime() - 24 * 3600 * 1000);
+      }
+      return dt;
+    };
 
     const expiries = [];
     const seen = new Set();
 
-    // Helper to find last Wednesday of month
-    const getLastWedOfMonth = (y, m) => {
-      let nextM = m === 12 ? 1 : m + 1;
-      let nextY = m === 12 ? y + 1 : y;
-      const firstOfNext = new Date(Date.UTC(nextY, nextM - 1, 1));
-      const lastDay = new Date(firstOfNext.getTime() - 24 * 3600 * 1000);
-      const dayOfWeek = lastDay.getUTCDay(); // 3 = Wed
-      const offset = (dayOfWeek - 3 + 7) % 7;
-      return new Date(lastDay.getTime() - offset * 24 * 3600 * 1000);
-    };
-
-    // 1. Identify Active Monthly Expiry (Primary NSE BankNifty derivatives contract traded on Zerodha Kite)
-    let activeMonthlyWed = getLastWedOfMonth(curY, curM);
-    let activeMonthlyD = activeMonthlyWed.getUTCDate();
-    let activeMonthlyKey = `${curY}-${String(curM).padStart(2, '0')}-${String(activeMonthlyD).padStart(2, '0')}`;
-
-    // If today is past current month's monthly expiry 15:30 IST, roll to next month's monthly expiry
-    if (activeMonthlyKey < todayKey || (activeMonthlyKey === todayKey && curH >= 15.5)) {
-      const nextM = curM === 12 ? 1 : curM + 1;
-      const nextY = curM === 12 ? curY + 1 : curY;
-      activeMonthlyWed = getLastWedOfMonth(nextY, nextM);
-      activeMonthlyD = activeMonthlyWed.getUTCDate();
-      activeMonthlyKey = `${nextY}-${String(nextM).padStart(2, '0')}-${String(activeMonthlyD).padStart(2, '0')}`;
-    }
-
-    const mY = activeMonthlyWed.getUTCFullYear();
-    const mM = activeMonthlyWed.getUTCMonth() + 1;
-    const mD = activeMonthlyWed.getUTCDate();
-    const mDStr = String(mD).padStart(2, '0');
-    const mCode = `${mDStr}${monthNames[mM]}`;
-
-    // Active Monthly Expiry is #1 (DEFAULT / Zerodha Parity)
-    seen.add(activeMonthlyKey);
-    expiries.push({
-      key: activeMonthlyKey,
-      code: mCode,
-      label: `${mDStr} ${monthNames[mM]} ${mY} (Monthly - Active Zerodha)`,
-      shortLabel: `${mCode} Monthly (Zerodha)`,
-      month: mM,
-      year: mY,
-      isMonthly: true,
-      isWeekly: false,
-      isCurrent: true
-    });
-
-    // 2. Add Weekly Expiries (Wednesdays) for scalpers wanting weekly / 0-DTE contracts
-    let curDayOfWeek = istTime.getUTCDay();
-    let daysToNextWed = (3 - curDayOfWeek + 7) % 7;
-    if (curDayOfWeek === 3 && curH >= 15.5) {
-      daysToNextWed = 7;
-    }
-
-    for (let w = 0; w < 4; w++) {
-      const wedDate = new Date(istTime.getTime() + (daysToNextWed + w * 7) * 24 * 3600 * 1000);
-      const y = wedDate.getUTCFullYear();
-      const m = wedDate.getUTCMonth() + 1;
-      const d = wedDate.getUTCDate();
-      const dStr = String(d).padStart(2, '0');
-      const key = `${y}-${String(m).padStart(2, '0')}-${dStr}`;
-      const code = `${dStr}${monthNames[m]}`;
-
-      if (!seen.has(key)) {
-        seen.add(key);
-        const isToday = (key === todayKey);
-        let label = isToday
-          ? `${dStr} ${monthNames[m]} ${y} (0-DTE Weekly - Expiring Today)`
-          : `${dStr} ${monthNames[m]} ${y} (Weekly)`;
-
-        expiries.push({
-          key: key,
-          code: code,
-          label: label,
-          shortLabel: isToday ? `${code} (0-DTE)` : `${code} Weekly`,
-          month: m,
-          year: y,
-          isMonthly: false,
-          isWeekly: true,
-          isCurrent: false
-        });
-      }
-    }
-
-    // 3. Add subsequent Monthly Expiries for next 5 months
-    for (let off = 1; off <= 5; off++) {
+    for (let off = 0; off < 7; off++) {
       const targetM = ((curM - 1 + off) % 12) + 1;
       const targetY = curY + Math.floor((curM - 1 + off) / 12);
-      const lastWed = getLastWedOfMonth(targetY, targetM);
-      const y = lastWed.getUTCFullYear();
-      const m = lastWed.getUTCMonth() + 1;
-      const d = lastWed.getUTCDate();
-      const dStr = String(d).padStart(2, '0');
-      const key = `${y}-${String(m).padStart(2, '0')}-${dStr}`;
-      const code = `${dStr}${monthNames[m]}`;
+      const expDate = getMonthlyExpiryOfMonth(targetY, targetM);
+      const key = toDateKey(expDate);
 
-      if (!seen.has(key)) {
-        seen.add(key);
-        expiries.push({
-          key: key,
-          code: code,
-          label: `${dStr} ${monthNames[m]} ${y} (${fullMonths[m]} Monthly)`,
-          shortLabel: `${monthNames[m]} Monthly`,
-          month: m,
-          year: y,
-          isMonthly: true,
-          isWeekly: false,
-          isCurrent: false
-        });
+      // Skip already-expired months (past 15:30 IST on expiry day)
+      if (key < todayKey || (key === todayKey && curH >= 15.5)) {
+        continue;
       }
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const y = expDate.getUTCFullYear();
+      const m = expDate.getUTCMonth() + 1;
+      const d = expDate.getUTCDate();
+      const dStr = String(d).padStart(2, '0');
+      const code = `${dStr}${monthNames[m]}`;
+      const isToday = (key === todayKey);
+      const isFirst = expiries.length === 0;
+
+      let label;
+      if (isToday) {
+        label = `${dStr} ${monthNames[m]} ${y} (0-DTE Monthly - Expiring Today)`;
+      } else if (isFirst) {
+        label = `${dStr} ${monthNames[m]} ${y} (Monthly - Active Zerodha)`;
+      } else {
+        label = `${dStr} ${monthNames[m]} ${y} (${fullMonths[m]} Monthly)`;
+      }
+
+      expiries.push({
+        key: key,
+        code: code,
+        label: label,
+        shortLabel: isToday ? `${code} (0-DTE)` : `${code} Monthly`,
+        month: m,
+        year: y,
+        isMonthly: true,
+        isWeekly: false,
+        isCurrent: isFirst
+      });
     }
 
     return expiries;
+  }
+
+  syncExpiriesFromNSE(isoExpiryList) {
+    if (!Array.isArray(isoExpiryList) || isoExpiryList.length === 0) return false;
+    const monthNames = ["", "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    const fullMonths = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const now = new Date();
+    const istTime = new Date(now.getTime() + 5.5 * 3600 * 1000);
+    const todayKey = `${istTime.getUTCFullYear()}-${String(istTime.getUTCMonth() + 1).padStart(2, '0')}-${String(istTime.getUTCDate()).padStart(2, '0')}`;
+
+    const parsed = [];
+    const seen = new Set();
+    isoExpiryList.forEach((key, idx) => {
+      if (!key || !/^\d{4}-\d{2}-\d{2}$/.test(key) || seen.has(key)) return;
+      seen.add(key);
+      const [y, m, d] = key.split('-').map(Number);
+      const dStr = String(d).padStart(2, '0');
+      const code = `${dStr}${monthNames[m]}`;
+      const isToday = key === todayKey;
+      const label = isToday
+        ? `${dStr} ${monthNames[m]} ${y} (0-DTE Monthly - Expiring Today)`
+        : (idx === 0
+            ? `${dStr} ${monthNames[m]} ${y} (Monthly - Active Zerodha)`
+            : `${dStr} ${monthNames[m]} ${y} (${fullMonths[m]} Monthly)`);
+      parsed.push({
+        key,
+        code,
+        label,
+        shortLabel: isToday ? `${code} (0-DTE)` : `${code} Monthly`,
+        month: m,
+        year: y,
+        isMonthly: true,
+        isWeekly: false,
+        isCurrent: idx === 0
+      });
+    });
+
+    if (parsed.length === 0) return false;
+    const oldKeys = (this.availableExpiries || []).map(e => e.key).join(',');
+    const newKeys = parsed.map(e => e.key).join(',');
+    this.availableExpiries = parsed;
+
+    const prevKey = this.selectedExpiry ? this.selectedExpiry.key : null;
+    const match = parsed.find(e => e.key === prevKey) || parsed[0];
+    this.selectedExpiry = match;
+    this.updateInstrumentMetadata();
+    return oldKeys !== newKeys;
+  }
+
+  syncLiveOptionChain(payload) {
+    if (!payload) return false;
+    let expiriesChanged = false;
+    if (Array.isArray(payload.expiryDates) && payload.expiryDates.length > 0) {
+      expiriesChanged = this.syncExpiriesFromNSE(payload.expiryDates);
+    }
+    const expKey = payload.selectedExpiry || (this.selectedExpiry && this.selectedExpiry.key);
+    if (expKey && payload.strikes) {
+      this.liveOptionChains[expKey] = payload;
+      if (payload.atmIV && payload.atmIV > 5) {
+        this.liveAtmIv = payload.atmIV;
+      }
+      if (payload.impliedForward && payload.impliedForward > 20000) {
+        this.liveForwardByExpiry[expKey] = payload.impliedForward;
+      }
+    }
+    this.notify('OPTION_CHAIN_SYNCED', { expiry: expKey, isLive: !!payload.is_live });
+    return expiriesChanged;
+  }
+
+  getLiveOptionChain(expiryKey = null) {
+    const key = expiryKey || (this.selectedExpiry && this.selectedExpiry.key);
+    return key ? (this.liveOptionChains[key] || null) : null;
+  }
+
+  getCalibratedAtmIv() {
+    const liveChain = this.getLiveOptionChain();
+    if (liveChain && liveChain.atmIV && liveChain.atmIV > 5) {
+      return liveChain.atmIV;
+    }
+    if (this.liveAtmIv && this.liveAtmIv > 5) {
+      return this.liveAtmIv;
+    }
+    const rawVix = parseFloat(this.indiaVix) || 13.5;
+    // BankNifty ATM IV typically trades ~1.8% above Nifty India VIX
+    return Math.round((rawVix + 1.8) * 100) / 100;
+  }
+
+  getForwardPrice(spot, dteDays = null) {
+    const spotNum = parseFloat(spot) || (this.spotPrice || 62800);
+    const dte = (dteDays !== null && dteDays !== undefined) ? dteDays : this.getDaysToExpiry();
+    const expKey = this.selectedExpiry && this.selectedExpiry.key;
+    const liveFwd = expKey ? this.liveForwardByExpiry[expKey] : null;
+    if (liveFwd && this.spotPrice && Math.abs(spotNum - this.spotPrice) < 200) {
+      return liveFwd + (spotNum - this.spotPrice);
+    }
+    const T = Math.max(0.0005, dte / 365.0);
+    // NSE BankNifty futures carry (~8.8% annualized cost of carry)
+    return spotNum * Math.exp(0.088 * T);
   }
 
   getExpiryCode() {
@@ -455,25 +517,25 @@ class AppState {
   calculateBlackScholes(spot, strike, type, daysToExpiry = null, iv = null) {
     const dte = (daysToExpiry !== null && daysToExpiry !== undefined) ? daysToExpiry : this.getDaysToExpiry();
     const T = Math.max(0.0005, dte / 365.0);
-    // BankNifty ATM IV directly tracks India VIX (~13.5% - 15.0%, exactly 14.27% on Zerodha)
-    const rawVix = parseFloat(this.indiaVix) || 14.25;
-    const baseIv = (iv !== null && iv !== undefined) ? parseFloat(iv) : rawVix;
+    const baseIv = (iv !== null && iv !== undefined) ? parseFloat(iv) : this.getCalibratedAtmIv();
     const optType = (type || 'CE').toString().trim().toUpperCase();
     const strikeNum = parseFloat(strike) || 55000;
-    const spotNum = parseFloat(spot) || (this.spotPrice || 55050);
+    const spotNum = parseFloat(spot) || (this.spotPrice || 62800);
+    const fwdNum = this.getForwardPrice(spotNum, dte);
 
-    // Realistic NSE Volatility Smile / Skew (Matches Zerodha live options ticks)
-    const m = Math.log(strikeNum / spotNum);
+    // Volatility Smile / Skew relative to Forward
+    const m = Math.log(strikeNum / fwdNum);
     let skewIv = baseIv;
     if (optType === 'PE') {
       skewIv = baseIv + Math.max(-1.5, Math.min(3.5, -m * 5.0));
     } else {
-      skewIv = baseIv + Math.max(-1.5, Math.min(3.0, m * 4.0));
+      skewIv = baseIv + Math.max(-1.5, Math.min(3.0, -m * 4.0));
     }
     const sigma = Math.max(0.06, skewIv / 100.0);
-    const r = 0.065; // 6.5% RBI risk-free rate
+    const r = 0.065; // 6.5% RBI risk-free discount rate
+    const df = Math.exp(-r * T);
 
-    const d1 = (Math.log(spotNum / strikeNum) + (r + 0.5 * sigma * sigma) * T) / (sigma * Math.sqrt(T));
+    const d1 = (Math.log(fwdNum / strikeNum) + 0.5 * sigma * sigma * T) / (sigma * Math.sqrt(T));
     const d2 = d1 - sigma * Math.sqrt(T);
 
     const cnd = (x) => {
@@ -487,20 +549,20 @@ class AppState {
       return sign === -1 ? 1.0 - cdf : cdf;
     };
 
-    const callPrice = spotNum * cnd(d1) - strikeNum * Math.exp(-r * T) * cnd(d2);
-    const putPrice = strikeNum * Math.exp(-r * T) * cnd(-d2) - spotNum * cnd(-d1);
+    const callPrice = df * (fwdNum * cnd(d1) - strikeNum * cnd(d2));
+    const putPrice = df * (strikeNum * cnd(-d2) - fwdNum * cnd(-d1));
 
     if (optType === 'PE') {
       const intrinsic = Math.max(0.0, strikeNum - spotNum);
-      return Math.max(intrinsic + 0.5, Math.round(putPrice * 20) / 20);
+      return Math.max(intrinsic + 0.05, Math.round(putPrice * 20) / 20);
     }
     if (optType === 'CE') {
       const intrinsic = Math.max(0.0, spotNum - strikeNum);
-      return Math.max(intrinsic + 0.5, Math.round(callPrice * 20) / 20);
+      return Math.max(intrinsic + 0.05, Math.round(callPrice * 20) / 20);
     }
     if (optType === 'STRADDLE') {
-      const callVal = Math.max(Math.max(0.0, spotNum - strikeNum) + 0.5, callPrice);
-      const putVal = Math.max(Math.max(0.0, strikeNum - spotNum) + 0.5, putPrice);
+      const callVal = Math.max(Math.max(0.0, spotNum - strikeNum) + 0.05, callPrice);
+      const putVal = Math.max(Math.max(0.0, strikeNum - spotNum) + 0.05, putPrice);
       return Math.max(1.0, Math.round((callVal + putVal) * 20) / 20);
     }
     return Math.max(0.5, Math.round(callPrice * 20) / 20);
@@ -861,23 +923,23 @@ class AppState {
     this.generateCandlesForStrike(currentAtm, 'CE', 'ATM_CE');
     this.generateCandlesForStrike(currentAtm, 'PE', 'ATM_PE');
     this.generateCandlesForStrike(currentAtm, 'STRADDLE', 'ATM_STRADDLE');
-    this.generateCandlesForStrike(56300, 'PE', 'CUSTOM_56300_PE');
+    this.generateCandlesForStrike(this.selectedStrike || currentAtm, this.selectedOptionType || 'PE', this.activeInstrument || `CUSTOM_${this.selectedStrike || currentAtm}_PE`);
   }
 
   rebuildHigherTimeframesForInstrument(instKey) {
     if (!this.candles[instKey]) return;
-    const base1m = this.candles[instKey]["1m"];
-    if (base1m && base1m.length > 0) {
-      this.candles[instKey]["5m"] = aggregateCandles(base1m, 5);
-      this.candles[instKey]["10m"] = aggregateCandles(base1m, 10);
-      this.candles[instKey]["15m"] = aggregateCandles(base1m, 15);
-      this.candles[instKey]["30m"] = aggregateCandles(base1m, 30);
+    const base5m = this.candles[instKey]["5m"];
+    if (base5m && base5m.length > 0) {
+      this.candles[instKey]["10m"] = aggregateCandles(base5m, 2);
+      this.candles[instKey]["15m"] = aggregateCandles(base5m, 3);
+      this.candles[instKey]["30m"] = aggregateCandles(base5m, 6);
     } else {
-      const base5m = this.candles[instKey]["5m"];
-      if (base5m && base5m.length > 0) {
-        this.candles[instKey]["10m"] = aggregateCandles(base5m, 2);
-        this.candles[instKey]["15m"] = aggregateCandles(base5m, 3);
-        this.candles[instKey]["30m"] = aggregateCandles(base5m, 6);
+      const base1m = this.candles[instKey]["1m"];
+      if (base1m && base1m.length > 0) {
+        this.candles[instKey]["5m"] = aggregateCandles(base1m, 5);
+        this.candles[instKey]["10m"] = aggregateCandles(base1m, 10);
+        this.candles[instKey]["15m"] = aggregateCandles(base1m, 15);
+        this.candles[instKey]["30m"] = aggregateCandles(base1m, 30);
       }
     }
   }
@@ -1003,7 +1065,7 @@ class AppState {
     }
 
     const atmStrike = Math.round(this.spotPrice / 100) * 100;
-    if (!this._userExplicitlySetContract && !this.selectedStrike) {
+    if (!this._userExplicitlySetContract) {
       this.selectedStrike = atmStrike;
     }
 
@@ -1189,6 +1251,112 @@ class AppState {
     return this.getMarketStatus().isOpen;
   }
 
+  getKeyLevels() {
+    // 1. Identify previous completed trading session's High, Low, Close
+    let prevHigh = null, prevLow = null, prevClose = null;
+    const spot1d = (this.candles && this.candles["BANKNIFTY_SPOT"] && this.candles["BANKNIFTY_SPOT"]["1d"]) || [];
+    
+    // Determine active session date (e.g. "2026-10-21")
+    let activeDate = this.sessionDate || null;
+    const candles5m = (this.candles && this.candles["BANKNIFTY_SPOT"] && this.candles["BANKNIFTY_SPOT"]["5m"]) || [];
+    if (!activeDate && candles5m.length > 0) {
+      activeDate = candles5m[candles5m.length - 1].date;
+    }
+
+    if (spot1d.length >= 2) {
+      const lastDaily = spot1d[spot1d.length - 1];
+      const prevDaily = spot1d[spot1d.length - 2];
+      
+      // If last daily candle is today's in-progress session, previous completed day is spot1d[length - 2]
+      if (activeDate && lastDaily.date === activeDate) {
+        prevHigh = prevDaily.high;
+        prevLow = prevDaily.low;
+        prevClose = prevDaily.close;
+      } else {
+        prevHigh = lastDaily.high;
+        prevLow = lastDaily.low;
+        prevClose = lastDaily.close;
+      }
+    } else if (spot1d.length === 1) {
+      prevHigh = spot1d[0].high;
+      prevLow = spot1d[0].low;
+      prevClose = spot1d[0].close;
+    }
+
+    // 2. Fallback: Multi-session 5m intraday candles
+    if (prevHigh === null || prevLow === null || prevClose === null) {
+      if (candles5m.length > 0) {
+        const dates = [...new Set(candles5m.map(c => c.date).filter(Boolean))];
+        if (dates.length >= 2) {
+          const prevDate = dates[dates.length - 2];
+          const prevBars = candles5m.filter(c => c.date === prevDate);
+          if (prevBars.length > 0) {
+            prevHigh = Math.max(...prevBars.map(c => c.high));
+            prevLow = Math.min(...prevBars.map(c => c.low));
+            prevClose = prevBars[prevBars.length - 1].close;
+          }
+        }
+      }
+    }
+
+    // 3. Fallback: Spot object prev_close / prevClose
+    if (prevClose === null && this.prevClose && this.prevClose > 20000) {
+      prevClose = this.prevClose;
+    }
+    const spot = this.spotPrice || 55500;
+    if (prevClose === null) prevClose = spot;
+    if (prevHigh === null) prevHigh = prevClose + 350;
+    if (prevLow === null) prevLow = prevClose - 350;
+
+    const H = Number(prevHigh);
+    const L = Number(prevLow);
+    const C = Number(prevClose);
+
+    // Classic Standard Floor Pivot Point & Central Pivot Range (CPR)
+    const P = (H + L + C) / 3;
+    const BC = (H + L) / 2;
+    const TC = (2 * P) - BC;
+    const cprTop = Math.max(TC, BC);
+    const cprBottom = Math.min(TC, BC);
+    const cprWidth = Math.abs(TC - BC);
+    const cprWidthPct = (cprWidth / P) * 100;
+
+    // Support and Resistance Key Levels (R1, R2, R3, S1, S2, S3)
+    const rangeHL = H - L;
+    const R1 = (2 * P) - L;
+    const S1 = (2 * P) - H;
+    const R2 = P + rangeHL;
+    const S2 = P - rangeHL;
+    const R3 = R1 + rangeHL;
+    const S3 = S1 - rangeHL;
+
+    let cprType = 'AVERAGE';
+    if (cprWidthPct < 0.25) cprType = 'NARROW';
+    else if (cprWidthPct > 0.55) cprType = 'WIDE';
+
+    return {
+      H: round2(H),
+      L: round2(L),
+      C: round2(C),
+      P: round2(P),
+      TC: round2(TC),
+      BC: round2(BC),
+      cprTop: round2(cprTop),
+      cprBottom: round2(cprBottom),
+      cprWidth: round2(cprWidth),
+      cprWidthPct: round2(cprWidthPct),
+      cprType,
+      isNarrowCpr: cprType === 'NARROW',
+      isWideCpr: cprType === 'WIDE',
+      R1: round2(R1),
+      R2: round2(R2),
+      R3: round2(R3),
+      S1: round2(S1),
+      S2: round2(S2),
+      S3: round2(S3)
+    };
+  }
+
   seedInitialPositionsAndOrders() {
     this.positions = [];
     this.orders = [];
@@ -1196,7 +1364,7 @@ class AppState {
     this.account.usedMargin = 0;
     this.account.realizedPnL = 0;
     this.account.unrealizedPnL = 0;
-    this.account.availableMargin = this.account.totalCapital;
+    this.account.availableMargin = this.account.initialCapital;
   }
 }
 

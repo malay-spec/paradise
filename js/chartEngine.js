@@ -572,6 +572,13 @@ class ChartEngine {
     // Draw Background Grid Lines
     this.drawGrid(chartWidth, mainChartHeight, priceScaleWidth, adjustedMin, adjustedMax, adjustedRange, isLight);
 
+    // Calculate & Draw Key Levels (Daily Pivots R1-R3, Pivot, S1-S3, CPR)
+    const keyLevels = (window.appState && typeof window.appState.getKeyLevels === 'function') ? window.appState.getKeyLevels() : null;
+    const showKeyLevels = window.appState.indicators.keylevels !== false && keyLevels && adjustedMin > 20000;
+    if (showKeyLevels) {
+      this.drawKeyLevels(chartWidth, mainChartHeight, priceScaleWidth, adjustedMin, adjustedMax, adjustedRange, getY, isLight, keyLevels);
+    }
+
     // Draw Bollinger Bands (20, 2)
     if (window.appState.indicators.bollinger && bbValues.length > 0) {
       // 1. Fill Shaded Area Between Upper and Lower Band
@@ -811,7 +818,7 @@ class ChartEngine {
     ctx.setLineDash([]);
 
     // Price Scale Sidebar
-    this.drawPriceScale(chartWidth, mainChartHeight, priceScaleWidth, adjustedMin, adjustedMax, adjustedRange, currentPrice, currentPriceY, isLight);
+    this.drawPriceScale(chartWidth, mainChartHeight, priceScaleWidth, adjustedMin, adjustedMax, adjustedRange, currentPrice, currentPriceY, isLight, showKeyLevels ? keyLevels : null);
 
     // Draw RSI Sub-Pane
     if (window.appState.indicators.rsi) {
@@ -848,7 +855,88 @@ class ChartEngine {
     }
   }
 
-  drawPriceScale(w, h, scaleW, minP, maxP, range, currentP, currentY, isLight = false) {
+  drawKeyLevels(w, h, scaleW, minP, maxP, range, getY, isLight, kl) {
+    if (!kl) return;
+    const ctx = this.ctx;
+    ctx.save();
+
+    // 1. Central Pivot Range (CPR) Shaded Zone
+    if (kl.cprTop >= minP && kl.cprBottom <= maxP) {
+      const topY = Math.max(0, getY(kl.cprTop));
+      const bottomY = Math.min(h, getY(kl.cprBottom));
+      const cprH = Math.max(1, bottomY - topY);
+      ctx.fillStyle = isLight ? 'rgba(6, 182, 212, 0.08)' : 'rgba(6, 182, 212, 0.09)';
+      ctx.fillRect(0, topY, w, cprH);
+    }
+
+    // 2. Define Key Levels with institutional colors, dash styles, and weights
+    const levels = [
+      { id: 'R3', label: `R3: ${kl.R3.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`, price: kl.R3, color: '#EF4444', dash: [6, 4], width: 1.2 },
+      { id: 'R2', label: `R2: ${kl.R2.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`, price: kl.R2, color: '#F97316', dash: [5, 4], width: 1.2 },
+      { id: 'R1', label: `R1: ${kl.R1.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`, price: kl.R1, color: '#FB7185', dash: [5, 3], width: 1.4 },
+      { id: 'TC', label: `TC: ${kl.TC.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`, price: kl.TC, color: '#06B6D4', dash: [2, 3], width: 1.0 },
+      { id: 'PIVOT', label: `PIVOT: ${kl.P.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`, price: kl.P, color: isLight ? '#0284C7' : '#00F0FF', dash: [7, 3], width: 1.6 },
+      { id: 'BC', label: `BC: ${kl.BC.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`, price: kl.BC, color: '#06B6D4', dash: [2, 3], width: 1.0 },
+      { id: 'S1', label: `S1: ${kl.S1.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`, price: kl.S1, color: '#34D399', dash: [5, 3], width: 1.4 },
+      { id: 'S2', label: `S2: ${kl.S2.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`, price: kl.S2, color: '#10B981', dash: [5, 4], width: 1.2 },
+      { id: 'S3', label: `S3: ${kl.S3.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`, price: kl.S3, color: '#059669', dash: [6, 4], width: 1.2 }
+    ];
+
+    // Filter levels within the vertical chart viewport
+    levels.forEach(lvl => {
+      if (lvl.price < minP || lvl.price > maxP) return;
+      const y = getY(lvl.price);
+      if (y < 0 || y > h) return;
+
+      // Draw horizontal dashed reference line across chart
+      ctx.beginPath();
+      ctx.strokeStyle = lvl.color;
+      ctx.lineWidth = lvl.width;
+      ctx.setLineDash(lvl.dash);
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+
+      // Right-side badge tag with reading
+      ctx.setLineDash([]);
+      ctx.font = 'bold 10px JetBrains Mono, monospace';
+      const textWidth = ctx.measureText(lvl.label).width;
+      const pillW = textWidth + 14;
+      const pillH = 16;
+      const pillX = w - pillW - 6;
+      const pillY = Math.max(2, Math.min(h - 18, y - 8));
+
+      // Draw background pill
+      ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(13, 19, 31, 0.90)';
+      ctx.strokeStyle = lvl.color;
+      ctx.lineWidth = 1;
+
+      // Rounded rectangle for tag pill
+      const r = 3;
+      ctx.beginPath();
+      ctx.moveTo(pillX + r, pillY);
+      ctx.lineTo(pillX + pillW - r, pillY);
+      ctx.quadraticCurveTo(pillX + pillW, pillY, pillX + pillW, pillY + r);
+      ctx.lineTo(pillX + pillW, pillY + pillH - r);
+      ctx.quadraticCurveTo(pillX + pillW, pillY + pillH, pillX + pillW - r, pillY + pillH);
+      ctx.lineTo(pillX + r, pillY + pillH);
+      ctx.quadraticCurveTo(pillX, pillY + pillH, pillX, pillY + pillH - r);
+      ctx.lineTo(pillX, pillY + r);
+      ctx.quadraticCurveTo(pillX, pillY, pillX + r, pillY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Draw text reading
+      ctx.fillStyle = lvl.color;
+      ctx.textAlign = 'left';
+      ctx.fillText(lvl.label, pillX + 7, pillY + 12);
+    });
+
+    ctx.restore();
+  }
+
+  drawPriceScale(w, h, scaleW, minP, maxP, range, currentP, currentY, isLight = false, keyLevels = null) {
     const ctx = this.ctx;
     ctx.fillStyle = isLight ? '#F8FAFC' : '#0D131F';
     ctx.fillRect(w, 0, scaleW, h);
@@ -869,6 +957,31 @@ class ChartEngine {
       const y = (h / steps) * i;
       const price = maxP - (i / steps) * range;
       ctx.fillText(price.toFixed(1), w + 8, y + 4);
+    }
+
+    // Key Level sidebar accent badges on price scale
+    if (keyLevels && window.appState && window.appState.indicators && window.appState.indicators.keylevels !== false) {
+      const scaleLevels = [
+        { id: 'R3', price: keyLevels.R3, color: '#EF4444' },
+        { id: 'R2', price: keyLevels.R2, color: '#F97316' },
+        { id: 'R1', price: keyLevels.R1, color: '#FB7185' },
+        { id: 'P', price: keyLevels.P, color: isLight ? '#0284C7' : '#00F0FF' },
+        { id: 'S1', price: keyLevels.S1, color: '#34D399' },
+        { id: 'S2', price: keyLevels.S2, color: '#10B981' },
+        { id: 'S3', price: keyLevels.S3, color: '#059669' }
+      ];
+
+      scaleLevels.forEach(lvl => {
+        if (lvl.price >= minP && lvl.price <= maxP) {
+          const lvlY = h - ((lvl.price - minP) / range) * h;
+          if (Math.abs(lvlY - currentY) > 13) {
+            ctx.fillStyle = lvl.color;
+            ctx.fillRect(w, lvlY - 6, 3, 12);
+            ctx.font = 'bold 9px JetBrains Mono';
+            ctx.fillText(lvl.id, w + 5, lvlY + 3);
+          }
+        }
+      });
     }
 
     // Current Price Tag Banner
@@ -1496,6 +1609,16 @@ class ChartEngine {
       return;
     }
 
+    // 6b. Key Levels & CPR
+    let keyLevelsInfo = '';
+    if (window.appState && window.appState.indicators && window.appState.indicators.keylevels !== false && typeof window.appState.getKeyLevels === 'function') {
+      const kl = window.appState.getKeyLevels();
+      if (kl && this.candles.length > 0 && this.candles[0].close > 20000) {
+        const cprBadgeColor = kl.isNarrowCpr ? '#F43F5E' : (kl.isWideCpr ? '#94A3B8' : '#38BDF8');
+        keyLevelsInfo = `<span class="legend-item" style="white-space: nowrap;">🎯 Key Levels: <b class="legend-val" style="color: #38BDF8;">P:${kl.P.toFixed(1)}</b> <b class="legend-val" style="color: #FB7185;">R1:${kl.R1.toFixed(1)}</b> <b class="legend-val" style="color: #34D399;">S1:${kl.S1.toFixed(1)}</b> <span style="font-size: 0.82em; padding: 1px 4px; border-radius: 3px; background: rgba(56, 189, 248, 0.12); color: ${cprBadgeColor}; font-weight: 700;">${kl.cprType} CPR</span></span>`;
+      }
+    }
+
     el.innerHTML = `
       <div class="legend-row legend-title-row">
         <span class="legend-symbol">${instMeta.name} [${this.timeframe}]</span>
@@ -1518,6 +1641,7 @@ class ChartEngine {
         ${stInfo}
         ${bbInfo}
         ${rsiInfo}
+        ${keyLevelsInfo}
       </div>
     `;
   }

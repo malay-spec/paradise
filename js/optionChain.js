@@ -4,11 +4,68 @@
 
 class OptionChainEngine {
   constructor() {
-    this.riskFreeRate = 0.07; // 7% RBI repo rate baseline
-    this.expiryDays = 5.0; // Weekly expiry baseline (5 days)
+    this.riskFreeRate = 0.065; // 6.5% RBI repo discount rate
+    this.expiryDays = 5.0;
     this.strikesRange = 15; // +/- 15 strikes (31 total strikes)
-    this.persistentOICache = new Map(); // strike -> { callOI, putOI, callChgOI, putChgOI, callChg, putChg }
+    this.persistentOICache = new Map();
     this.lastOIUpdateTime = 0;
+    this._isFetchingChain = false;
+    this._lastChainFetchTime = 0;
+  }
+
+  fetchLiveOptionChain(force = false) {
+    const appState = window.appState;
+    if (!appState) return;
+    const now = Date.now();
+    if (this._isFetchingChain) return;
+    if (!force && now - this._lastChainFetchTime < 4500) return;
+
+    const expKey = (appState.selectedExpiry && appState.selectedExpiry.key) ? appState.selectedExpiry.key : '';
+    const hostname = (typeof window !== 'undefined' && window.location && window.location.hostname) ? window.location.hostname : '';
+    if (hostname.includes('github.io')) return;
+
+    this._isFetchingChain = true;
+    this._lastChainFetchTime = now;
+
+    const origin = (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : '';
+    const q = expKey ? `?expiry=${encodeURIComponent(expKey)}` : '';
+    const urls = [`/api/option-chain${q}`];
+    if (origin !== 'http://localhost:8080') urls.push(`http://localhost:8080/api/option-chain${q}`);
+    if (origin !== 'http://127.0.0.1:8080') urls.push(`http://127.0.0.1:8080/api/option-chain${q}`);
+
+    const tryNext = (idx = 0) => {
+      if (idx >= urls.length) return Promise.reject(new Error('Option chain API unavailable'));
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+      return fetch(urls[idx], { cache: 'no-store', signal: controller ? controller.signal : undefined })
+        .then(res => {
+          if (timer) clearTimeout(timer);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.json();
+        })
+        .catch(err => {
+          if (timer) clearTimeout(timer);
+          if (idx + 1 < urls.length) return tryNext(idx + 1);
+          throw err;
+        });
+    };
+
+    tryNext(0)
+      .then(data => {
+        if (data && data.strikes && Object.keys(data.strikes).length > 0) {
+          const expiriesChanged = appState.syncLiveOptionChain(data);
+          if (expiriesChanged && window.app && typeof window.app.populateExpiryDropdowns === 'function') {
+            window.app.populateExpiryDropdowns();
+          }
+          this.renderTable('option-chain-body');
+        }
+      })
+      .catch(() => {
+        // Fallback quietly to calibrated Black-76 quant model
+      })
+      .finally(() => {
+        this._isFetchingChain = false;
+      });
   }
 
   getOrCreateStrikeOI(strike, atmStrike) {
@@ -136,150 +193,220 @@ class OptionChainEngine {
     return Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
   }
 
-  // Calculate Black-Scholes Greeks and Theoretical Price (Aligned with NSE Derivative Pricing & Zerodha)
-  calculateGreeks(spot, strike, daysToExpiry = 14.0, ivPercent = 14.25) {
+  // Calculate Black-76 Greeks and Theoretical Price (Forward-adjusted, aligned with NSE & Zerodha)
+  calculateGreeks(spot, strike, daysToExpiry = 14.0, callIvPercent = null, putIvPercent = null, forwardPrice = null) {
     const T = Math.max(0.0005, daysToExpiry / 365.0);
-    const m = Math.log(strike / spot);
-    const baseIv = ivPercent || (window.appState && window.appState.indiaVix) || 14.25;
-    
-    // Balanced skew for Call vs Put
-    const sigmaCall = Math.max(0.06, (baseIv + Math.max(-1.5, Math.min(3.0, m * 4.0))) / 100.0);
-    const sigmaPut = Math.max(0.06, (baseIv + Math.max(-1.5, Math.min(3.5, -m * 5.0))) / 100.0);
     const r = 0.065;
+    const df = Math.exp(-r * T);
 
-    // Call calculation
-    const d1_c = (Math.log(spot / strike) + (r + 0.5 * sigmaCall * sigmaCall) * T) / (sigmaCall * Math.sqrt(T));
-    const d2_c = d1_c - sigmaCall * Math.sqrt(T);
+    const appState = window.appState;
+    const F = forwardPrice || ((appState && typeof appState.getForwardPrice === 'function')
+      ? appState.getForwardPrice(spot, daysToExpiry)
+      : spot * Math.exp(0.088 * T));
+
+    const defaultBaseIv = (appState && typeof appState.getCalibratedAtmIv === 'function')
+      ? appState.getCalibratedAtmIv()
+      : (((appState && appState.indiaVix) || 13.5) + 1.8);
+
+    const m = Math.log(strike / F);
+    const fallbackSkew = Math.max(-1.5, Math.min(3.5, -m * 5.0));
+
+    // Apply each leg's IV directly (no double-skewing!)
+    const effCallIv = (callIvPercent !== null && callIvPercent !== undefined && callIvPercent > 0)
+      ? callIvPercent
+      : (defaultBaseIv + fallbackSkew);
+    const effPutIv = (putIvPercent !== null && putIvPercent !== undefined && putIvPercent > 0)
+      ? putIvPercent
+      : (defaultBaseIv + fallbackSkew);
+
+    const sigmaCall = Math.max(0.05, effCallIv / 100.0);
+    const sigmaPut = Math.max(0.05, effPutIv / 100.0);
+    const sqrtT = Math.sqrt(T);
+
+    // Call Black-76
+    const d1_c = (Math.log(F / strike) + 0.5 * sigmaCall * sigmaCall * T) / (sigmaCall * sqrtT);
+    const d2_c = d1_c - sigmaCall * sqrtT;
     const Nd1_c = this.cnd(d1_c);
     const Nd2_c = this.cnd(d2_c);
-    const callPrice = spot * Nd1_c - strike * Math.exp(-r * T) * Nd2_c;
+    const callPrice = df * (F * Nd1_c - strike * Nd2_c);
 
-    // Put calculation
-    const d1_p = (Math.log(spot / strike) + (r + 0.5 * sigmaPut * sigmaPut) * T) / (sigmaPut * Math.sqrt(T));
-    const d2_p = d1_p - sigmaPut * Math.sqrt(T);
+    // Put Black-76
+    const d1_p = (Math.log(F / strike) + 0.5 * sigmaPut * sigmaPut * T) / (sigmaPut * sqrtT);
+    const d2_p = d1_p - sigmaPut * sqrtT;
     const Nd1_p = this.cnd(d1_p);
     const N_minus_d1_p = this.cnd(-d1_p);
     const N_minus_d2_p = this.cnd(-d2_p);
-    const putPrice = strike * Math.exp(-r * T) * N_minus_d2_p - spot * N_minus_d1_p;
+    const putPrice = df * (strike * N_minus_d2_p - F * N_minus_d1_p);
 
-    // Greeks
-    const callDelta = Nd1_c;
-    const putDelta = Nd1_p - 1.0;
+    // Greeks (Black-76)
+    const callDelta = df * Nd1_c;
+    const putDelta = df * (Nd1_p - 1.0);
 
-    const npdf_d1 = this.npdf(d1_c);
-    const gamma = npdf_d1 / (spot * sigmaCall * Math.sqrt(T));
-    const vega = (spot * Math.sqrt(T) * npdf_d1) / 100.0; // Per 1% IV move
+    const npdf_c = this.npdf(d1_c);
+    const npdf_p = this.npdf(d1_p);
+    const callGamma = df * npdf_c / (F * sigmaCall * sqrtT);
+    const putGamma = df * npdf_p / (F * sigmaPut * sqrtT);
+    const callVega = (df * F * sqrtT * npdf_c) / 100.0;
+    const putVega = (df * F * sqrtT * npdf_p) / 100.0;
 
-    const callTheta = -(spot * npdf_d1 * sigmaCall) / (2 * Math.sqrt(T) * 365.0);
-    const putTheta = -(spot * this.npdf(d1_p) * sigmaPut) / (2 * Math.sqrt(T) * 365.0);
+    const callTheta = (-df * (F * npdf_c * sigmaCall) / (2 * sqrtT) - r * df * strike * Nd2_c + r * df * F * Nd1_c) / 365.0;
+    const putTheta = (-df * (F * npdf_p * sigmaPut) / (2 * sqrtT) + r * df * strike * N_minus_d2_p - r * df * F * N_minus_d1_p) / 365.0;
 
     const callIntrinsic = Math.max(0.0, spot - strike);
     const putIntrinsic = Math.max(0.0, strike - spot);
 
-    const roundedCall = Math.max(callIntrinsic + 0.5, Math.round(callPrice * 20) / 20);
-    const roundedPut = Math.max(putIntrinsic + 0.5, Math.round(putPrice * 20) / 20);
+    const roundedCall = Math.max(callIntrinsic + 0.05, Math.round(callPrice * 20) / 20);
+    const roundedPut = Math.max(putIntrinsic + 0.05, Math.round(putPrice * 20) / 20);
 
     return {
       callPrice: roundedCall,
       putPrice: roundedPut,
       callDelta: Math.max(0, Math.min(1, callDelta)),
       putDelta: Math.max(-1, Math.min(0, putDelta)),
-      gamma: gamma,
-      vega: vega,
+      gamma: callGamma,
+      putGamma: putGamma,
+      vega: callVega,
+      putVega: putVega,
       callTheta: callTheta,
-      putTheta: putTheta
+      putTheta: putTheta,
+      callIV: effCallIv,
+      putIV: effPutIv
     };
   }
 
   generateOptionChainData(spotPrice, vix) {
-    const atmStrike = Math.round(spotPrice / 100) * 100;
+    const appState = window.appState;
+    const liveChain = (appState && typeof appState.getLiveOptionChain === 'function')
+      ? appState.getLiveOptionChain()
+      : null;
+    const hasLiveChain = Boolean(liveChain && liveChain.strikes && Object.keys(liveChain.strikes).length > 0);
+    const effectiveSpot = (hasLiveChain && liveChain.underlyingValue > 20000) ? liveChain.underlyingValue : spotPrice;
+    const atmStrike = Math.round(effectiveSpot / 100) * 100;
     const strikes = [];
 
     let totalCallOI = 0;
     let totalPutOI = 0;
     let maxPainStrike = atmStrike;
     let minLoss = Infinity;
-    const rawVix = vix || (window.appState && window.appState.indiaVix) || 14.25;
-    const baseIV = parseFloat(rawVix) || 14.25;
-    const dte = (window.appState && window.appState.getDaysToExpiry) ? window.appState.getDaysToExpiry() : 14.15;
+
+    const baseIV = (hasLiveChain && liveChain.atmIV > 5)
+      ? liveChain.atmIV
+      : ((appState && typeof appState.getCalibratedAtmIv === 'function') ? appState.getCalibratedAtmIv() : ((parseFloat(vix) || 13.5) + 1.8));
+    const dte = (appState && appState.getDaysToExpiry) ? appState.getDaysToExpiry() : 14.15;
+    const fwdPrice = (hasLiveChain && liveChain.impliedForward > 20000)
+      ? liveChain.impliedForward
+      : ((appState && typeof appState.getForwardPrice === 'function') ? appState.getForwardPrice(effectiveSpot, dte) : effectiveSpot * Math.exp(0.088 * (dte / 365.0)));
 
     for (let i = -this.strikesRange; i <= this.strikesRange; i++) {
       const strike = atmStrike + i * 100;
-      
-      // Realistic NSE IV smile: gentle skew reflecting true market volatility
-      const moneyness = (strike - spotPrice) / (spotPrice || 55500);
-      let strikeIV = baseIV;
-      if (moneyness < 0) {
-        // OTM Puts / ITM Calls
-        strikeIV = baseIV + Math.min(3.5, Math.abs(moneyness) * 8.0);
+      const liveRow = hasLiveChain ? liveChain.strikes[String(strike)] : null;
+
+      // Single-pass skew relative to Forward (used when live leg IV is unavailable or 0)
+      const m = Math.log(strike / fwdPrice);
+      const modelStrikeIV = Math.max(8.0, baseIV + Math.max(-1.5, Math.min(4.0, -m * 5.0)));
+
+      const liveCallIV = (liveRow && liveRow.call && liveRow.call.iv > 0) ? liveRow.call.iv : modelStrikeIV;
+      const livePutIV = (liveRow && liveRow.put && liveRow.put.iv > 0) ? liveRow.put.iv : modelStrikeIV;
+
+      const greeks = this.calculateGreeks(effectiveSpot, strike, dte, liveCallIV, livePutIV, fwdPrice);
+
+      let callOI, putOI, callChgOI, putChgOI, callOIChgPct, putOIChgPct, callLtp, putLtp, callChg, putChg;
+      if (liveRow) {
+        callOI = liveRow.call.oi || 0;
+        putOI = liveRow.put.oi || 0;
+        callChgOI = liveRow.call.chgOI || 0;
+        putChgOI = liveRow.put.chgOI || 0;
+        callOIChgPct = liveRow.call.chgOIPct !== undefined ? liveRow.call.chgOIPct : 0;
+        putOIChgPct = liveRow.put.chgOIPct !== undefined ? liveRow.put.chgOIPct : 0;
+        callLtp = (liveRow.call.ltp && liveRow.call.ltp > 0) ? liveRow.call.ltp : greeks.callPrice;
+        putLtp = (liveRow.put.ltp && liveRow.put.ltp > 0) ? liveRow.put.ltp : greeks.putPrice;
+        callChg = liveRow.call.pChange !== undefined ? liveRow.call.pChange : (liveRow.call.change || 0);
+        putChg = liveRow.put.pChange !== undefined ? liveRow.put.pChange : (liveRow.put.change || 0);
       } else {
-        // OTM Calls / ITM Puts
-        strikeIV = baseIV + Math.min(2.5, moneyness * 6.0);
+        const oiData = this.getOrCreateStrikeOI(strike, atmStrike);
+        callOI = oiData.callOI;
+        putOI = oiData.putOI;
+        callChgOI = oiData.callChgOI;
+        putChgOI = oiData.putChgOI;
+        callOIChgPct = oiData.callOIChgPct !== undefined ? oiData.callOIChgPct : 0;
+        putOIChgPct = oiData.putOIChgPct !== undefined ? oiData.putOIChgPct : 0;
+        callLtp = greeks.callPrice;
+        putLtp = greeks.putPrice;
+        callChg = oiData.callChg;
+        putChg = oiData.putChg;
       }
 
-      const greeks = this.calculateGreeks(spotPrice, strike, dte, strikeIV);
-      const oiData = this.getOrCreateStrikeOI(strike, atmStrike);
-
-      totalCallOI += oiData.callOI;
-      totalPutOI += oiData.putOI;
+      totalCallOI += callOI;
+      totalPutOI += putOI;
 
       strikes.push({
         strike,
         isATM: strike === atmStrike,
-        isCallITM: strike < spotPrice,
-        isPutITM: strike > spotPrice,
-        iv: strikeIV.toFixed(1),
+        isCallITM: strike < effectiveSpot,
+        isPutITM: strike > effectiveSpot,
+        iv: ((liveCallIV + livePutIV) / 2).toFixed(2),
         call: {
-          ltp: greeks.callPrice.toFixed(2),
-          chg: oiData.callChg.toFixed(2),
-          oi: oiData.callOI,
-          chgOI: oiData.callChgOI,
-          chgOIPct: oiData.callOIChgPct !== undefined ? oiData.callOIChgPct : 0,
+          ltp: Number(callLtp).toFixed(2),
+          chg: Number(callChg).toFixed(2),
+          oi: callOI,
+          chgOI: callChgOI,
+          chgOIPct: callOIChgPct,
+          iv: Number(liveCallIV).toFixed(2),
           delta: (greeks.callDelta >= 0 ? '+' : '') + greeks.callDelta.toFixed(3),
           gamma: (greeks.gamma * 1000).toFixed(4),
           theta: greeks.callTheta.toFixed(2),
           vega: greeks.vega.toFixed(2)
         },
         put: {
-          ltp: greeks.putPrice.toFixed(2),
-          chg: oiData.putChg.toFixed(2),
-          oi: oiData.putOI,
-          chgOI: oiData.putChgOI,
-          chgOIPct: oiData.putOIChgPct !== undefined ? oiData.putOIChgPct : 0,
+          ltp: Number(putLtp).toFixed(2),
+          chg: Number(putChg).toFixed(2),
+          oi: putOI,
+          chgOI: putChgOI,
+          chgOIPct: putOIChgPct,
+          iv: Number(livePutIV).toFixed(2),
           delta: greeks.putDelta.toFixed(3),
-          gamma: (greeks.gamma * 1000).toFixed(4),
+          gamma: (greeks.putGamma * 1000).toFixed(4),
           theta: greeks.putTheta.toFixed(2),
-          vega: greeks.vega.toFixed(2)
+          vega: greeks.putVega.toFixed(2)
         }
       });
     }
 
-    const pcr = totalPutOI / (totalCallOI || 1);
-
-    // Calculate Max Pain
-    strikes.forEach(target => {
-      let cumulativeLoss = 0;
-      strikes.forEach(s => {
-        if (s.strike < target.strike) {
-          cumulativeLoss += (target.strike - s.strike) * s.call.oi;
-        }
-        if (s.strike > target.strike) {
-          cumulativeLoss += (s.strike - target.strike) * s.put.oi;
+    // Use full NSE chain totals & Max Pain when live NSE data is present (matches Zerodha 1:1)
+    if (hasLiveChain && liveChain.totalCallOI > 0) {
+      totalCallOI = liveChain.totalCallOI;
+      totalPutOI = liveChain.totalPutOI;
+      maxPainStrike = liveChain.maxPainStrike || atmStrike;
+    } else {
+      strikes.forEach(target => {
+        let cumulativeLoss = 0;
+        strikes.forEach(s => {
+          if (s.strike < target.strike) {
+            cumulativeLoss += (target.strike - s.strike) * s.call.oi;
+          }
+          if (s.strike > target.strike) {
+            cumulativeLoss += (s.strike - target.strike) * s.put.oi;
+          }
+        });
+        if (cumulativeLoss < minLoss) {
+          minLoss = cumulativeLoss;
+          maxPainStrike = target.strike;
         }
       });
-      if (cumulativeLoss < minLoss) {
-        minLoss = cumulativeLoss;
-        maxPainStrike = target.strike;
-      }
-    });
+    }
+
+    const pcr = (hasLiveChain && liveChain.pcr) ? Number(liveChain.pcr) : (totalPutOI / (totalCallOI || 1));
 
     return {
-      spotPrice,
+      spotPrice: effectiveSpot,
       atmStrike,
       maxPainStrike,
       totalCallOI,
       totalPutOI,
       pcr: pcr.toFixed(2),
+      isLiveChain: hasLiveChain && liveChain.is_live !== false,
+      chainSource: hasLiveChain ? (liveChain.source || 'NSE_LIVE') : 'BLACK76_MODEL',
+      atmIV: baseIV.toFixed(2),
       strikes
     };
   }
@@ -361,10 +488,24 @@ class OptionChainEngine {
       pcrNeedle.style.left = `${pct}%`;
     }
 
+    const sourceBadge = document.getElementById('opt-chain-source-badge');
+    if (sourceBadge) {
+      if (data.isLiveChain) {
+        sourceBadge.textContent = `🟢 LIVE NSE CHAIN (ATM IV: ${data.atmIV}%)`;
+        sourceBadge.style.color = '#10B981';
+        sourceBadge.style.borderColor = 'rgba(16, 185, 129, 0.4)';
+      } else {
+        sourceBadge.textContent = `📐 BLACK-76 MODEL (ATM IV: ${data.atmIV}%)`;
+        sourceBadge.style.color = '#F59E0B';
+        sourceBadge.style.borderColor = 'rgba(245, 158, 11, 0.4)';
+      }
+    }
+
     const formatOI = (oi) => {
       if (oi >= 10000000) return `${(oi / 10000000).toFixed(2)} Cr`;
       if (oi >= 100000) return `${(oi / 100000).toFixed(2)} L`;
-      return `${(oi / 1000).toFixed(1)} k`;
+      if (oi >= 1000) return `${(oi / 1000).toFixed(1)} k`;
+      return `${oi}`;
     };
 
     let rowsHtml = '';
@@ -393,7 +534,7 @@ class OptionChainEngine {
           <td class="${callItmClass} col-call col-greek col-delta" style="font-weight: 700; color: #10B981;">${s.call.delta}</td>
           <td class="${callItmClass} col-call col-greek col-theta" style="color: #FB923C;">${s.call.theta}</td>
           <td class="${callItmClass} col-call col-greek col-vega" style="color: #94A3B8;">${s.call.vega}</td>
-          <td class="${callItmClass} col-call col-iv" style="color: #C084FC;">${s.iv}%</td>
+          <td class="${callItmClass} col-call col-iv" style="color: #C084FC;">${s.call.iv || s.iv}%</td>
           <td class="${callItmClass} oi-bar-cell col-call col-oi" title="Call OI: ${s.call.oi.toLocaleString('en-IN')} shares (${callLots} Lots) | Chg: ${(s.call.chgOI >= 0 ? '+' : '') + s.call.chgOI.toLocaleString('en-IN')}">
             <div class="oi-bar-fill-call" style="width: ${callBarWidth}%;"></div>
             <span class="oi-num">${formatOI(s.call.oi)}</span>
@@ -428,7 +569,7 @@ class OptionChainEngine {
             <div class="oi-bar-fill-put" style="width: ${putBarWidth}%;"></div>
             <span class="oi-num">${formatOI(s.put.oi)}</span>
           </td>
-          <td class="${putItmClass} col-put col-iv" style="color: #C084FC;">${s.iv}%</td>
+          <td class="${putItmClass} col-put col-iv" style="color: #C084FC;">${s.put.iv || s.iv}%</td>
           <td class="${putItmClass} col-put col-greek col-vega" style="color: #94A3B8;">${s.put.vega}</td>
           <td class="${putItmClass} col-put col-greek col-theta" style="color: #FB923C;">${s.put.theta}</td>
           <td class="${putItmClass} col-put col-greek col-delta" style="font-weight: 700; color: #F43F5E;">${s.put.delta}</td>

@@ -26,9 +26,10 @@
 
     init() {
       this.createOrUpdateBadge();
-      if (this.isHttps && window.location.hostname.includes('github.io')) {
-        // Static GitHub Pages: HTTP polling engine handles market feed
-        this.updateBadge('cloud', '⚡ Live (Synced)', '#10B981');
+      const isGitHub = typeof window !== 'undefined' && window.location && window.location.hostname && window.location.hostname.includes('github.io');
+      if (isGitHub) {
+        // Static GitHub Pages: HTTP polling handles market feed snapshot
+        this.updateBadge('cloud', '📡 Cloud Snapshot (Tap for Live)', '#38BDF8');
         return;
       }
       this.connect();
@@ -36,6 +37,20 @@
 
     createOrUpdateBadge() {
       let badge = document.getElementById('ws-latency-badge');
+      const isGitHub = typeof window !== 'undefined' && window.location && window.location.hostname && window.location.hostname.includes('github.io');
+      const clickHandler = () => {
+        if (isGitHub) {
+          if (window.app && typeof window.app.fetchLiveMarketData === 'function') {
+            window.app.fetchLiveMarketData();
+          }
+          if (window.showToast) {
+            window.showToast('📡 Refreshing Cloud Market Snapshot (Run local server.py for live NSE ticks)', 'info');
+          }
+        } else {
+          this.connect(true);
+        }
+      };
+
       if (!badge) {
         badge = document.createElement('div');
         badge.id = 'ws-latency-badge';
@@ -51,14 +66,12 @@
         badge.style.borderRadius = '4px';
         badge.style.background = 'rgba(15, 23, 42, 0.7)';
         badge.style.border = '1px solid var(--border-medium)';
-        badge.title = 'Click to reconnect Market WebSocket Streamer';
+        badge.title = isGitHub ? 'Click to view Mobile Wi-Fi Live streaming instructions' : 'Click to reconnect Market WebSocket Streamer';
         badge.innerHTML = `
           <span class="pulse-dot" style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#10B981;"></span>
           <span id="ws-badge-text" style="color: #10B981;">⚡ WS: Syncing...</span>
         `;
-        badge.addEventListener('click', () => {
-          this.connect(true);
-        });
+        badge.addEventListener('click', clickHandler);
 
         // Append to header stats without altering child order
         const headerStats = document.querySelector('.header-market-stats');
@@ -66,9 +79,8 @@
           headerStats.appendChild(badge);
         }
       } else {
-        badge.addEventListener('click', () => {
-          this.connect(true);
-        });
+        badge.title = isGitHub ? 'Click to view Mobile Wi-Fi Live streaming instructions' : 'Click to reconnect Market WebSocket Streamer';
+        badge.onclick = clickHandler;
       }
       this.badgeElement = badge;
     }
@@ -129,13 +141,17 @@
     onConnectionFailed() {
       this.isConnected = false;
       this.stopPingLoop();
-      this.updateBadge('offline', '⚡ Live Poll', '#38BDF8');
-
-      if (!this.reconnectTimer) {
-        this.reconnectTimer = setTimeout(() => {
-          this.reconnectTimer = null;
-          this.connect();
-        }, 5000);
+      const isGitHub = typeof window !== 'undefined' && window.location && window.location.hostname && window.location.hostname.includes('github.io');
+      if (isGitHub) {
+        this.updateBadge('cloud', '📡 Cloud Snapshot (Tap for Live)', '#38BDF8');
+      } else {
+        this.updateBadge('offline', '📡 Offline / Snapshot', '#F59E0B');
+        if (!this.reconnectTimer) {
+          this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            this.connect();
+          }, 5000);
+        }
       }
     }
 
@@ -183,17 +199,22 @@
 
       // Update state spot price
       appState.spotPrice = spot;
+      appState.futuresPrice = Math.round((spot + 85.5) * 100) / 100;
       if (tick.prev_close && !isNaN(tick.prev_close)) {
         appState.prevClose = parseFloat(tick.prev_close);
       } else if (!appState.prevClose || isNaN(appState.prevClose)) {
         appState.prevClose = spot - (parseFloat(tick.change) || 0);
       }
 
-      // Update header spot display with micro-flash
+      // Update header spot & futures display with micro-flash
       const spotEl = document.getElementById('hdr-spot-price');
       const chgEl = document.getElementById('hdr-spot-chg') || document.getElementById('hdr-spot-change');
+      const futEl = document.getElementById('hdr-fut-price');
       if (spotEl) {
-        spotEl.textContent = `₹${spot.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        spotEl.textContent = spot.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      }
+      if (futEl) {
+        futEl.textContent = appState.futuresPrice.toFixed(2);
       }
       if (chgEl && tick.change !== undefined && !isNaN(tick.change)) {
         const isUp = tick.change >= 0;
@@ -231,9 +252,9 @@
       // Update active chart's latest candle in real-time
       if (window.app && window.app.chartEngine) {
         const engine = window.app.chartEngine;
-        if (engine.data && engine.data.length > 0) {
-          const lastBar = engine.data[engine.data.length - 1];
-          const barVal = (currentSelectedType === 'SPOT') ? spot : liveOptionLtp;
+        if (engine.candles && engine.candles.length > 0) {
+          const lastBar = engine.candles[engine.candles.length - 1];
+          const barVal = (currentSelectedType === 'SPOT') ? spot : (currentSelectedType === 'FUTURES' ? appState.futuresPrice : liveOptionLtp);
           lastBar.close = barVal;
           lastBar.high = Math.max(lastBar.high, barVal);
           lastBar.low = Math.min(lastBar.low, barVal);
@@ -266,8 +287,8 @@
       }
 
       // If active position open, update live PnL in trade table
-      if (typeof appState.updatePositionsMarketPrice === 'function') {
-        appState.updatePositionsMarketPrice(spot);
+      if (window.paperBroker && typeof window.paperBroker.updatePositionsMarketPrice === 'function') {
+        window.paperBroker.updatePositionsMarketPrice(spot);
       }
     }
 

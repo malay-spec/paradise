@@ -263,6 +263,44 @@ class StrikeAdvisor {
       }
     }
 
+    // 7b. Central Pivot Range (CPR) & Daily Pivot Key Levels Confluence (Weight 15)
+    let keyLevels = null;
+    if (appState && typeof appState.getKeyLevels === 'function') {
+      keyLevels = appState.getKeyLevels();
+      if (keyLevels) {
+        // CPR Zone Positioning
+        if (spot >= keyLevels.cprTop) {
+          score += 8;
+          reasons.push(`Above CPR (TC: ₹${keyLevels.cprTop.toFixed(1)}) - Bullish Bias`);
+        } else if (spot <= keyLevels.cprBottom) {
+          score -= 8;
+          reasons.push(`Below CPR (BC: ₹${keyLevels.cprBottom.toFixed(1)}) - Bearish Bias`);
+        } else {
+          reasons.push(`Inside Central Pivot Range (₹${keyLevels.cprBottom.toFixed(1)} - ₹${keyLevels.cprTop.toFixed(1)}) - Range Consolidation`);
+        }
+
+        // Daily Pivot Breakout / Breakdown
+        if (spot >= keyLevels.R1) {
+          score += 12;
+          reasons.push(`Breakout Above Daily R1 (₹${keyLevels.R1.toFixed(1)}) - Target R2 ₹${keyLevels.R2.toFixed(1)}`);
+        } else if (spot <= keyLevels.S1) {
+          score -= 12;
+          reasons.push(`Breakdown Below Daily S1 (₹${keyLevels.S1.toFixed(1)}) - Target S2 ₹${keyLevels.S2.toFixed(1)}`);
+        } else if (keyLevels.R1 - spot <= 30 && score > 0) {
+          reasons.push(`Approaching Daily R1 Resistance (₹${keyLevels.R1.toFixed(1)})`);
+        } else if (spot - keyLevels.S1 <= 30 && score < 0) {
+          reasons.push(`Approaching Daily S1 Support (₹${keyLevels.S1.toFixed(1)})`);
+        }
+
+        // CPR Width Regime
+        if (keyLevels.isNarrowCpr) {
+          reasons.push(`Narrow CPR (${keyLevels.cprWidth} pts, ${keyLevels.cprWidthPct}%) - High Probability Trend Day`);
+        } else if (keyLevels.isWideCpr) {
+          reasons.push(`Wide CPR (${keyLevels.cprWidth} pts, ${keyLevels.cprWidthPct}%) - Mean Reversion Favored`);
+        }
+      }
+    }
+
     // 8. Day Open Drift Gate (Institutional Trend Direction)
     let dayOpen = appState.prevClose || spot;
     if (candles5m.length > 0) {
@@ -319,6 +357,7 @@ class StrikeAdvisor {
       emaCross,
       rsi,
       pcr,
+      keyLevels,
       candleStructure: candleStruct,
       mtfAlignment,
       isHeavyBearTrend,
