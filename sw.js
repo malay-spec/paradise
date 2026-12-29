@@ -1,5 +1,5 @@
 // BankNifty AlgoEdge Pro — Service Worker (PWA & Offline Cache)
-const CACHE_NAME = 'banknifty-algoedge-v3.3.1';
+const CACHE_NAME = 'banknifty-algoedge-v3.3.3';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -54,8 +54,15 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // Never cache backend API calls, live market feeds, or market snapshot JSON
-  if (event.request.method !== 'GET' || event.request.url.includes('/api/') || event.request.url.includes('market_snapshot.json')) {
+  // Only intercept same-origin HTTP(S) GET requests; never cache backend API calls or market snapshots
+  if (event.request.method !== 'GET') return;
+  let reqUrl;
+  try {
+    reqUrl = new URL(event.request.url);
+  } catch (e) {
+    return;
+  }
+  if (reqUrl.origin !== self.location.origin || reqUrl.pathname.includes('/api/') || reqUrl.pathname.includes('market_snapshot.json')) {
     return;
   }
 
@@ -71,6 +78,23 @@ self.addEventListener('fetch', (event) => {
         }
         return networkResponse;
       })
-      .catch(() => caches.match(event.request))
+      .catch(async () => {
+        // 1. Try matching with ignoreSearch to handle query params (?v=..., ?reload=..., etc.)
+        const cached = await caches.match(event.request, { ignoreSearch: true });
+        if (cached) return cached;
+
+        // 2. Fallback to index.html for page navigation
+        if (event.request.mode === 'navigate' || (event.request.headers && (event.request.headers.get('accept') || '').includes('text/html'))) {
+          const indexCached = await caches.match('./index.html') || await caches.match('/index.html') || await caches.match('./');
+          if (indexCached) return indexCached;
+        }
+
+        // 3. Fallback Response so Chrome never encounters unhandled TypeError/ERR_FAILED
+        return new Response('Network unavailable and resource not in cache', {
+          status: 503,
+          statusText: 'Service Unavailable',
+          headers: { 'Content-Type': 'text/plain' }
+        });
+      })
   );
 });

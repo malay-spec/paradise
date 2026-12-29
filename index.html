@@ -23,7 +23,7 @@
   <link rel="stylesheet" href="css/optionchain.css?v=3.3.1">
 
   <!-- TradingView Official Library -->
-  <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
+  <script type="text/javascript" src="https://s3.tradingview.com/tv.js" async></script>
 </head>
 <body>
 
@@ -1135,6 +1135,7 @@ class BankNiftyCustomScalper(Strategy):
               </button>
             </div>
             <div class="opt-view-hints">
+              <span class="opt-hint-pill" id="opt-chain-source-badge" style="border: 1px solid rgba(56, 189, 248, 0.35);">📡 Syncing NSE Chain...</span>
               <span class="opt-hint-pill">💡 Click LTP to Chart Strike</span>
               <span class="opt-hint-pill">Deep ITM Δ ≥ 0.68</span>
             </div>
@@ -1224,9 +1225,9 @@ class BankNiftyCustomScalper(Strategy):
     <!-- BOTTOM APP STATUS FOOTER -->
     <footer class="app-footer">
       <div class="footer-left">
-        <div class="connection-indicator">
-          <span class="connection-dot"></span>
-          <span>NSE FEED: CONNECTED (11.2 ms)</span>
+        <div class="connection-indicator" id="footer-connection-indicator">
+          <span class="connection-dot" id="footer-connection-dot"></span>
+          <span id="footer-connection-text">NSE FEED: SYNCING...</span>
         </div>
         <span>LOT SIZE: <b>30</b></span>
         <span>EXCHANGE: <b>NSE_FO</b></span>
@@ -1505,23 +1506,23 @@ class BankNiftyCustomScalper(Strategy):
   </div>
 
   <!-- External JS Scripts -->
-  <script src="js/audioEffects.js?v=3.3.0"></script>
-  <script src="js/state.js?v=3.3.0"></script>
-  <script src="js/candleStructure.js?v=3.3.0"></script>
-  <script src="js/chartEngine.js?v=3.3.0"></script>
-  <script src="js/strikeAdvisor.js?v=3.3.0"></script>
-  <script src="js/flashScalpSniper.js?v=3.3.0"></script>
-  <script src="js/optionChain.js?v=3.3.0"></script>
-  <script src="js/paperBroker.js?v=3.3.0"></script>
-  <script src="js/strategyEngine.js?v=3.3.0"></script>
-  <script src="js/backtestEngine.js?v=3.3.0"></script>
-  <script src="js/brokerBridge.js?v=3.3.0"></script>
-  <script src="js/app.js?v=3.3.0"></script>
-  <script src="js/websocketClient.js?v=3.3.0"></script>
+  <script src="js/audioEffects.js?v=3.3.3"></script>
+  <script src="js/state.js?v=3.3.3"></script>
+  <script src="js/candleStructure.js?v=3.3.3"></script>
+  <script src="js/chartEngine.js?v=3.3.3"></script>
+  <script src="js/strikeAdvisor.js?v=3.3.3"></script>
+  <script src="js/flashScalpSniper.js?v=3.3.3"></script>
+  <script src="js/optionChain.js?v=3.3.3"></script>
+  <script src="js/paperBroker.js?v=3.3.3"></script>
+  <script src="js/strategyEngine.js?v=3.3.3"></script>
+  <script src="js/backtestEngine.js?v=3.3.3"></script>
+  <script src="js/brokerBridge.js?v=3.3.3"></script>
+  <script src="js/app.js?v=3.3.3"></script>
+  <script src="js/websocketClient.js?v=3.3.3"></script>
 
   <!-- PWA Service Worker Registration, Proactive Version Checking & Auto-Refresh Modal -->
   <script>
-    const APP_CURRENT_VERSION = 'v3.3.1';
+    const APP_CURRENT_VERSION = 'v3.3.3';
 
     // Global hard refresh function available to all buttons and events
     window.triggerAppHardRefresh = async function() {

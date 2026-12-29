@@ -76,24 +76,33 @@ function launchApp() {
   console.log(`✅ BankNifty Desktop Cockpit launched at: ${TERMINAL_URL}`);
 }
 
-// 1. Ensure Python backend is running
+function waitForServerReady(port, retriesLeft, callback) {
+  checkServer(port, (isOnline) => {
+    if (isOnline || retriesLeft <= 0) {
+      callback(isOnline);
+    } else {
+      setTimeout(() => waitForServerReady(port, retriesLeft - 1, callback), 250);
+    }
+  });
+}
+
+// 1. Ensure Python backend (HTTP 8080 + built-in WebSocket 8081) is running
 checkServer(8080, (isPythonOnline) => {
   if (isPythonOnline) {
-    console.log('✓ Python Backend Server is active on port 8080');
-  } else {
-    console.log('⚙️ Starting Python Backend Server...');
-    spawn('python3', ['server.py'], { detached: true, stdio: 'ignore' }).unref();
+    console.log('✓ Python Backend Server & WebSocket Streamer active on ports 8080/8081');
+    launchApp();
+    return;
   }
 
-  // 2. Ensure Node.js WebSocket Streamer is running
-  checkStreamer((isStreamerOnline) => {
-    if (isStreamerOnline) {
-      console.log('✓ Node.js WebSocket Streamer is active on port 8081');
-    } else {
-      console.log('⚙️ Starting Node.js WebSocket Streamer...');
-      spawn('node', ['streamer.js'], { detached: true, stdio: 'ignore' }).unref();
-    }
+  console.log('⚙️ Starting Python Backend Server (HTTP 8080 + WS 8081)...');
+  spawn('python3', ['server.py'], { detached: true, stdio: 'ignore' }).unref();
 
-    setTimeout(launchApp, 800);
+  waitForServerReady(8080, 40, (ready) => {
+    if (ready) {
+      console.log('✓ Python Backend Server is ready on http://localhost:8080');
+    } else {
+      console.warn('⚠️ Timed out waiting for port 8080; opening window anyway...');
+    }
+    launchApp();
   });
 });
